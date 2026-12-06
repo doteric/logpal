@@ -106,7 +106,7 @@ describe('LogPal full functionality', () => {
             logpal.addData({ context: { service: eventType } });
           });
           logpal.event({ requestId }, () => {
-            logpal.addWarning({ message: 'Slow response' });
+            logpal.addIssue({ type: 'warning', issue: 'Slow response' });
           });
         }
 
@@ -167,8 +167,7 @@ describe('LogPal full functionality', () => {
     expect(readLog(output, 'info', 1)).toEqual({
       eventType: 'http-request',
       requestId: 'request-complete',
-      errors: [],
-      warnings: [],
+      issues: [],
       externalCalls: [],
       request: {
         path: '/users',
@@ -186,15 +185,20 @@ describe('LogPal full functionality', () => {
     expect(readLog(output, 'info', 2)).toEqual({
       eventType: 'http-request',
       requestId: 'request-incomplete',
-      errors: [],
-      warnings: [],
+      issues: [],
       externalCalls: [],
       request: { path: '/users' },
       response: { statusCode: 503 },
       _logpal: {
-        errors: [
-          { path: 'request.method', code: 'invalid_type' },
-          { path: 'response.durationMs', code: 'invalid_type' },
+        issues: [
+          {
+            type: 'error',
+            issue: { path: 'request.method', code: 'invalid_type' },
+          },
+          {
+            type: 'error',
+            issue: { path: 'response.durationMs', code: 'invalid_type' },
+          },
         ],
       },
     });
@@ -221,8 +225,7 @@ describe('LogPal full functionality', () => {
     expect(readLog(output, 'info', 1)).toEqual({
       eventType: 'summary-log',
       requestId: 'request-action',
-      errors: [],
-      warnings: [],
+      issues: [],
       externalCalls: [],
       actions: [
         {
@@ -254,12 +257,16 @@ describe('LogPal full functionality', () => {
     expect(readLog(output, 'info', 1)).toEqual({
       eventType: 'summary-log',
       requestId: 'request-invalid-action',
-      errors: [],
-      warnings: [],
+      issues: [],
       externalCalls: [],
       functionName: 'handler',
       _logpal: {
-        errors: [{ path: 'functionName', code: 'unrecognized_keys' }],
+        issues: [
+          {
+            type: 'error',
+            issue: { path: 'functionName', code: 'unrecognized_keys' },
+          },
+        ],
       },
     });
   });
@@ -287,8 +294,7 @@ describe('LogPal full functionality', () => {
     expect(readLog(output, 'info', 1)).toEqual({
       eventType: 'custom-event',
       requestId: 'request-custom',
-      errors: [],
-      warnings: [],
+      issues: [],
       externalCalls: [],
       operation: { name: 'created' },
     });
@@ -312,14 +318,16 @@ describe('LogPal full functionality', () => {
     expect(readLog(output, 'error')).toEqual({
       eventType: 'summary-log',
       requestId: 'request-error',
-      errors: [
+      issues: [
         {
-          type: 'unhandled-error',
-          message: 'handler failed',
-          details: expect.objectContaining({ name: 'Error' }),
+          type: 'fatal',
+          issue: {
+            code: 'unhandled-error',
+            message: 'handler failed',
+            details: expect.objectContaining({ name: 'Error' }),
+          },
         },
       ],
-      warnings: [],
       externalCalls: [],
     });
   });
@@ -422,8 +430,7 @@ describe('LogPal full functionality', () => {
         eventType: 'custom',
         operation: validateOutput ? 'CREATED' : 'created',
         ...(validateOutput ? { source: 'app' } : {}),
-        errors: [],
-        warnings: [],
+        issues: [],
         externalCalls: [],
       });
     },
@@ -446,8 +453,7 @@ describe('LogPal full functionality', () => {
     expect(readLog(output, 'info')).toEqual({
       eventType: 'http-request',
       request: { path: '/users' },
-      errors: [],
-      warnings: [],
+      issues: [],
       externalCalls: [],
     });
   });
@@ -495,7 +501,12 @@ describe('LogPal full functionality', () => {
             timestamp: '2026-11-17T12:00:01.000Z',
           },
         ],
-        errors: [{ type: 'unhandled-error', message: 'handler failed' }],
+        issues: [
+          {
+            type: 'fatal',
+            issue: { code: 'unhandled-error', message: 'handler failed' },
+          },
+        ],
       });
     },
   );
@@ -557,5 +568,330 @@ describe('LogPal full functionality', () => {
       eventType: 'logpal-call-after-finalization',
       logpal: { call: 'addAction', data: { name: 'Too late' } },
     });
+  });
+
+  it.each(['fatal', 'error', 'warning'] as const)(
+    'uses the %s issue type for severity and sampling',
+    async (type) => {
+      const output = createOutput();
+      const logpal = new LogPal({
+        eventType: 'issues',
+        format: 'action-v1',
+        validateOutput: true,
+        logInitialization: false,
+        sampling: { error: 0, warn: 0, info: 0 },
+        logger: output,
+      });
+      await logpal.event({}, () => {
+        logpal.addIssue({
+          type,
+          issue: { code: 'example', message: 'Something happened' },
+        });
+        logpal.addIssue({ type: 'warning', issue: 'Later warning' });
+      });
+
+      expect(output.info).not.toHaveBeenCalled();
+      expect(output.warn).not.toHaveBeenCalled();
+      if (type === 'warning') {
+        expect(output.error).not.toHaveBeenCalled();
+      } else {
+        expect(readLog(output, 'error')).toEqual({
+          eventType: 'issues',
+          issues: [
+            { type, issue: { code: 'example', message: 'Something happened' } },
+            { type: 'warning', issue: 'Later warning' },
+          ],
+          externalCalls: [],
+        });
+      }
+    },
+  );
+
+  it('rejects invalid issue types from JavaScript callers', async () => {
+    const output = createOutput();
+    const logpal = new LogPal({
+      eventType: 'issues',
+      format: 'action-v1',
+      validateOutput: false,
+      logInitialization: false,
+      logger: output,
+    });
+    await logpal.event({}, () => {
+      expect(() => Reflect.apply(logpal.addIssue, logpal, [{}])).toThrow(
+        'Issue type must be fatal, error, or warning',
+      );
+    });
+    expect(readLog(output, 'info').issues).toEqual([]);
+  });
+
+  it.each([
+    { issue: 'Slow response' },
+    { issue: { code: 'failed', details: { retries: 3 } } },
+    { issue: ['first', { reason: 'failed' }] },
+    { issue: 42 },
+    { issue: false },
+    { issue: null },
+  ])('preserves arbitrary issue data: $issue', ({ issue }) => {
+    const output = createOutput();
+    const logpal = new LogPal({
+      eventType: 'issues',
+      format: 'action-v1',
+      validateOutput: true,
+      logInitialization: false,
+      logger: output,
+    });
+    logpal.event({}, () => {
+      logpal.addIssue({ type: 'error', issue });
+    });
+    expect(readLog(output, 'error').issues).toEqual([{ type: 'error', issue }]);
+  });
+
+  it('requires issue data and emits only type and issue fields', () => {
+    const output = createOutput();
+    const logpal = new LogPal({
+      eventType: 'issues',
+      format: 'action-v1',
+      validateOutput: false,
+      logInitialization: false,
+      logger: output,
+    });
+    logpal.event({}, () => {
+      expect(() =>
+        Reflect.apply(logpal.addIssue, logpal, [{ type: 'error' }]),
+      ).toThrow('Issue data must include issue');
+      Reflect.apply(logpal.addIssue, logpal, [
+        { type: 'warning', issue: 'Example', extra: 'ignored' },
+      ]);
+      if (false) {
+        // @ts-expect-error An issue payload is required.
+        logpal.addIssue({ type: 'error' });
+        // @ts-expect-error Payload fields belong inside issue.
+        logpal.addIssue({ type: 'error', issue: 'Example', code: 'example' });
+      }
+    });
+    expect(readLog(output, 'warn').issues).toEqual([
+      { type: 'warning', issue: 'Example' },
+    ]);
+  });
+
+  it.each([true, false])(
+    'logs Lambda data before timeout exactly once (validation %s)',
+    async (validateOutput) => {
+      vi.useFakeTimers();
+      const output = createOutput();
+      const format = z.object({ required: z.string() });
+      const parse = vi.spyOn(format, 'safeParse');
+      const logpal = new LogPal({
+        eventType: 'lambda',
+        format,
+        validateOutput,
+        logInitialization: false,
+        sampling: { error: 0, info: 0 },
+        logger: output,
+      });
+      const context = {
+        awsRequestId: 'invocation-1',
+        getRemainingTimeInMillis: vi.fn(function (this: unknown) {
+          expect(this).toBe(context);
+          return 1000;
+        }),
+      };
+      let finish: (value: number) => void = () => undefined;
+      const pending = new Promise<number>((resolve) => {
+        finish = resolve;
+      });
+      const result = logpal.event({ lambdaContext: context }, () => {
+        logpal.addAction({ name: 'Started' });
+        logpal.initExternalCall({ url: 'https://example.com', method: 'GET' });
+        return pending;
+      });
+
+      await vi.advanceTimersByTimeAsync(899);
+      expect(output.error).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(readLog(output, 'error')).toMatchObject({
+        requestId: 'invocation-1',
+        issues: [{ type: 'fatal', issue: { code: 'lambda-timeout' } }],
+        actions: [{ name: 'Started', number: 1 }],
+        externalCalls: [{ status: 'started' }],
+      });
+      if (validateOutput) {
+        expect(readLog(output, 'error')._logpal).toEqual({
+          issues: [
+            {
+              type: 'error',
+              issue: { path: 'required', code: 'invalid_type' },
+            },
+          ],
+        });
+      } else {
+        expect(readLog(output, 'error')).not.toHaveProperty('_logpal');
+      }
+      finish(42);
+      await expect(result).resolves.toBe(42);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(output.error).toHaveBeenCalledTimes(1);
+      expect(context.getRemainingTimeInMillis).toHaveBeenCalledTimes(1);
+      expect(parse).toHaveBeenCalledTimes(validateOutput ? 1 : 0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['success', 'failure', 'manual', 'sampled-out'])(
+    'cancels the Lambda timer on %s and leaves the next invocation clean',
+    async (outcome) => {
+      vi.useFakeTimers();
+      const output = createOutput();
+      const logpal = new LogPal({
+        eventType: 'lambda',
+        format: 'action-v1',
+        validateOutput: true,
+        logInitialization: false,
+        sampling: { info: outcome === 'sampled-out' ? 0 : 1 },
+        logger: output,
+      });
+      const context = { getRemainingTimeInMillis: () => 1000 };
+      const failure = new Error('Failed');
+      const result = logpal.event({ lambdaContext: context }, async () => {
+        if (outcome === 'manual') logpal.finalize();
+        await Promise.resolve();
+        if (outcome === 'failure') throw failure;
+        return 42;
+      });
+      if (outcome === 'failure') await expect(result).rejects.toBe(failure);
+      else await expect(result).resolves.toBe(42);
+
+      expect(vi.getTimerCount()).toBe(0);
+      await logpal.event(
+        { requestId: 'next', lambdaContext: context },
+        () => 7,
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(output.error).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 0);
+      expect(output.info).toHaveBeenCalledTimes(
+        outcome === 'sampled-out' ? 0 : outcome === 'failure' ? 1 : 2,
+      );
+    },
+  );
+
+  it('isolates Lambda deadlines and honors explicit request IDs', async () => {
+    vi.useFakeTimers();
+    const output = createOutput();
+    const logpal = new LogPal({
+      eventType: 'lambda',
+      format: 'action-v1',
+      validateOutput: false,
+      lambdaTimeoutBufferMs: 200,
+      logInitialization: false,
+      logger: output,
+    });
+    const results = [1000, 2000].map((remainingMs) =>
+      logpal.event(
+        {
+          requestId: `explicit-${remainingMs}`,
+          lambdaContext: {
+            awsRequestId: 'fallback',
+            getRemainingTimeInMillis: () => remainingMs,
+          },
+        },
+        async () => {
+          logpal.addData({ context: { remainingMs } });
+          await new Promise((resolve) => setTimeout(resolve, remainingMs));
+        },
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(800);
+    expect(output.error).toHaveBeenCalledTimes(1);
+    expect(readLog(output, 'error')).toMatchObject({
+      requestId: 'explicit-1000',
+      context: { remainingMs: 1000 },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(output.error).toHaveBeenCalledTimes(2);
+    expect(readLog(output, 'error', 1)).toMatchObject({
+      requestId: 'explicit-2000',
+      context: { remainingMs: 2000 },
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await Promise.all(results);
+    expect(output.error).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('adds no timers without Lambda context and preserves synchronous returns', () => {
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    const output = createOutput();
+    const logpal = new LogPal({
+      eventType: 'regular',
+      format: 'action-v1',
+      validateOutput: false,
+      logInitialization: false,
+      logger: output,
+    });
+    expect(logpal.event({}, () => 42)).toBe(42);
+    expect(output.info).toHaveBeenCalledTimes(1);
+    expect(timer).not.toHaveBeenCalled();
+  });
+
+  it.each([0, -1, NaN, Infinity])(
+    'rejects invalid Lambda buffer %s',
+    (buffer) => {
+      expect(
+        () =>
+          new LogPal({
+            eventType: 'lambda',
+            format: 'action-v1',
+            validateOutput: false,
+            lambdaTimeoutBufferMs: buffer,
+            logInitialization: false,
+          }),
+      ).toThrow('lambdaTimeoutBufferMs must be a positive finite number');
+    },
+  );
+
+  it('clears the Lambda timer when a synchronous handler throws', () => {
+    vi.useFakeTimers();
+    const output = createOutput();
+    const logpal = new LogPal({
+      eventType: 'lambda',
+      format: 'action-v1',
+      validateOutput: false,
+      logInitialization: false,
+      logger: output,
+    });
+    const failure = new Error('Failed synchronously');
+    expect(() =>
+      logpal.event(
+        {
+          lambdaContext: { getRemainingTimeInMillis: () => 1000 },
+        },
+        () => {
+          throw failure;
+        },
+      ),
+    ).toThrow(failure);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(readLog(output, 'error').issues).toMatchObject([
+      { type: 'fatal', issue: { code: 'unhandled-error' } },
+    ]);
+  });
+
+  it('waits for thenables before finalizing', async () => {
+    const output = createOutput();
+    const logpal = new LogPal({
+      eventType: 'thenable',
+      format: 'action-v1',
+      validateOutput: false,
+      logInitialization: false,
+      logger: output,
+    });
+    const thenable = {
+      then: (resolve: (value: number) => void) => resolve(42),
+    };
+    const result = logpal.event({}, () => thenable);
+    expect(output.info).not.toHaveBeenCalled();
+    await expect(result).resolves.toBe(42);
+    expect(output.info).toHaveBeenCalledTimes(1);
   });
 });

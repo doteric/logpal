@@ -27,8 +27,7 @@ const actionFormat = z
   },
   "eventType": "order-fulfillment",
   "requestId": "req_7z2k",
-  "errors": [],
-  "warnings": [],
+  "issues": [],
   "externalCalls": [],
   "actions": [{
     "name": "Order processed",
@@ -82,8 +81,7 @@ const httpRequestFormat = z
   "custom": { "orderId": "ord_2048" },
   "eventType": "req-summary-log",
   "requestId": "req_7z2k",
-  "errors": [],
-  "warnings": [],
+  "issues": [],
   "externalCalls": [],
   "actions": [{
     "name": "Order created",
