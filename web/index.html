@@ -132,11 +132,10 @@
     <span class="key">"durationMs"</span>: <span class="value">84</span>
   },
   <span class="key">"custom"</span>: { <span class="key">"userId"</span>: <span class="value">"usr_42"</span> },
-  <span class="key">"errors"</span>: [{
-    <span class="key">"type"</span>: <span class="value">"payment-retry"</span>,
-    <span class="key">"message"</span>: <span class="value">"Payment service unavailable; retry succeeded"</span>
+  <span class="key">"issues"</span>: [{
+    <span class="key">"type"</span>: <span class="value">"warning"</span>,
+    <span class="key">"issue"</span>: <span class="value">"Payment service unavailable; retry succeeded"</span>
   }],
-  <span class="key">"warnings"</span>: [],
   <span class="key">"externalCalls"</span>: [{
     <span class="key">"url"</span>: <span class="value">"https://payments.example.com/charges"</span>,
     <span class="key">"method"</span>: <span class="value">"POST"</span>,
@@ -359,9 +358,8 @@
     "method": "POST", "status": "finished",
     "statusCode": 503, "durationMs": 9
   }],
-  "errors": [{
-    "type": "payment-unavailable", "fatal": true,
-    "message": "Payment service unavailable"
+  "issues": [{
+    "type": "fatal", "issue": "Payment service unavailable"
   }]
 }</code></pre>
                 </article>
@@ -447,8 +445,8 @@
                 </div>
                 <h3>Add data</h3>
                 <p>
-                  Add event fields here. Use <code>addError()</code>,
-                  <code>addWarning()</code>, and
+                  Add event fields here. Use
+                  <code>addIssue({ type: 'error', issue: 'Failed' })</code> and
                   <code>initExternalCall()</code> for issues and outgoing calls.
                   Record completed steps with <code>addAction()</code>; each
                   action gets a number starting at 1 and a UTC timestamp.
@@ -463,7 +461,7 @@
                 <p>
                   When the handler finishes or throws, LogPal writes JSON to the
                   console by default. With <code>validateOutput: true</code>,
-                  validation issues appear in <code>_logpal.errors</code>.
+                  validation issues appear in <code>_logpal.issues</code>.
                 </p>
               </article>
             </div>

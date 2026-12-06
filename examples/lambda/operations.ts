@@ -12,8 +12,9 @@ export const addRequestData = () => {
 };
 
 export const recordExampleError = () => {
-  logpal.addError({
-    text: 'example',
+  logpal.addIssue({
+    type: 'error',
+    issue: 'example',
   });
 };
 
