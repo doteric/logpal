@@ -3,7 +3,7 @@ import type { FormatLogData } from './utils/index.js';
 
 // TODO: Re-think structure and implement
 // TODO: THE LOG FORMAT IS NOT FINAL AND IS JUST FOR BETA VERSION
-
+// TODO: START HERE
 export const httpRequestFormat = z
   .object({
     request: z.object({

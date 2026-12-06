@@ -1,10 +1,12 @@
 import { resolveFormat } from '../formats/utils/index.js';
 import { errorDetails, isRecord, mergeLogData } from './loggerUtils.js';
 import { shouldSample } from './sampling.js';
+import { scheduleLambdaTimeout } from './lambda.js';
 import type { FormatOption, LogDataFor } from '../formats/utils/index.js';
 import type {
   ActionData,
   ExternalCallData,
+  IssueData,
   LogLevel,
   LogPalEventOptions,
   ProvidedInitExternalCallData,
@@ -17,11 +19,12 @@ type SamplingRates = Record<LogLevel, number>;
 /** State and finalization for one LogPal event. */
 export class LogPalEvent<Format extends FormatOption> {
   private readonly format: ZodType;
+  private readonly requestId: string | undefined;
   private finalized = false;
   private level: LogLevel = 'info';
   private data: Record<string, unknown> = {};
-  private readonly errors: Record<string, unknown>[] = [];
-  private readonly warnings: Record<string, unknown>[] = [];
+  private readonly issues: IssueData[] = [];
+  private timeout?: ReturnType<typeof setTimeout>;
   private readonly externalCalls: ExternalCallData[] = [];
   private readonly actions: (ActionData & {
     number: number;
@@ -35,8 +38,10 @@ export class LogPalEvent<Format extends FormatOption> {
     private readonly sampling: SamplingRates,
     private readonly output: EventLogger,
     private readonly validateOutput: boolean,
+    private readonly lambdaTimeoutBufferMs: number,
   ) {
     this.format = resolveFormat(format);
+    this.requestId = options.requestId ?? options.lambdaContext?.awsRequestId;
   }
 
   public addData(data: LogDataFor<Format>) {
@@ -45,16 +50,21 @@ export class LogPalEvent<Format extends FormatOption> {
     this.data = mergeLogData(this.data, data);
   }
 
-  public addError(data: Record<string, unknown>) {
-    this.assertOpen('addError', data);
-    this.level = 'error';
-    this.errors.push(data);
-  }
-
-  public addWarning(data: Record<string, unknown>) {
-    this.assertOpen('addWarning', data);
-    if (this.level !== 'error') this.level = 'warn';
-    this.warnings.push(data);
+  public addIssue(data: IssueData) {
+    this.assertOpen('addIssue', data);
+    if (
+      !isRecord(data) ||
+      (data.type !== 'fatal' &&
+        data.type !== 'error' &&
+        data.type !== 'warning')
+    ) {
+      throw new TypeError('Issue type must be fatal, error, or warning');
+    }
+    if (!('issue' in data))
+      throw new TypeError('Issue data must include issue');
+    if (data.type !== 'warning') this.level = 'error';
+    else if (this.level !== 'error') this.level = 'warn';
+    this.issues.push({ type: data.type, issue: data.issue });
   }
 
   public addAction(data: ActionData) {
@@ -93,17 +103,38 @@ export class LogPalEvent<Format extends FormatOption> {
   }
 
   public handle<T>(handler: () => T): T | Promise<T> {
+    if (this.options.lambdaContext) {
+      this.timeout = scheduleLambdaTimeout(
+        this.options.lambdaContext,
+        this.lambdaTimeoutBufferMs,
+        () => {
+          this.addIssue({
+            type: 'fatal',
+            issue: {
+              code: 'lambda-timeout',
+              message:
+                'Lambda deadline approaching; event finalized before timeout',
+            },
+          });
+          this.finalize();
+        },
+      );
+    }
     try {
       const result = handler();
-      if (result instanceof Promise) {
-        return result
+      if (
+        result !== null &&
+        (typeof result === 'object' || typeof result === 'function') &&
+        'then' in result &&
+        typeof result.then === 'function'
+      ) {
+        return Promise.resolve(result)
           .catch((error: unknown) => {
             this.recordUnhandledError(error);
             throw error;
           })
           .finally(() => this.finalize());
       }
-
       this.finalize();
       return result;
     } catch (error) {
@@ -116,6 +147,10 @@ export class LogPalEvent<Format extends FormatOption> {
   public finalize() {
     if (this.finalized) return;
     this.finalized = true;
+    if (this.timeout) {
+      clearTimeout(this.timeout);
+      this.timeout = undefined;
+    }
 
     // TODO: Consider automatically adding response.durationMs for HTTP request events before validation.
     const validation = this.validateOutput
@@ -128,9 +163,8 @@ export class LogPalEvent<Format extends FormatOption> {
     const log: Record<string, unknown> = {
       ...validatedData,
       eventType: this.eventType,
-      requestId: this.options.requestId,
-      errors: this.errors,
-      warnings: this.warnings,
+      requestId: this.requestId,
+      issues: this.issues,
       externalCalls: this.externalCalls,
       ...(this.actions.length > 0 ? { actions: this.actions } : {}),
     };
@@ -139,7 +173,7 @@ export class LogPalEvent<Format extends FormatOption> {
         this.level,
         this.sampling,
         this.options.shouldBypassSampling,
-        this.options.requestId,
+        this.requestId,
       )
     ) {
       return;
@@ -147,12 +181,15 @@ export class LogPalEvent<Format extends FormatOption> {
 
     if (validation && !validation.success) {
       log._logpal = {
-        errors: validation.error.issues.map((issue) => ({
-          path:
-            issue.code === 'unrecognized_keys'
-              ? issue.keys.join('.')
-              : issue.path.join('.'),
-          code: issue.code,
+        issues: validation.error.issues.map((issue) => ({
+          type: 'error',
+          issue: {
+            path:
+              issue.code === 'unrecognized_keys'
+                ? issue.keys.join('.')
+                : issue.path.join('.'),
+            code: issue.code,
+          },
         })),
       };
       this.output[this.level](JSON.stringify(log));
@@ -164,10 +201,13 @@ export class LogPalEvent<Format extends FormatOption> {
   private recordUnhandledError(error: unknown) {
     if (this.finalized) return;
     this.level = 'error';
-    this.errors.push({
-      type: 'unhandled-error',
-      message: error instanceof Error ? error.message : 'Unhandled error',
-      details: errorDetails(error),
+    this.issues.push({
+      type: 'fatal',
+      issue: {
+        code: 'unhandled-error',
+        message: error instanceof Error ? error.message : 'Unhandled error',
+        details: errorDetails(error),
+      },
     });
   }
 
@@ -177,7 +217,7 @@ export class LogPalEvent<Format extends FormatOption> {
     this.output.error(
       JSON.stringify({
         eventType: 'logpal-call-after-finalization',
-        id: this.options.requestId,
+        id: this.requestId,
         logpal: {
           eventType: this.eventType,
           call,

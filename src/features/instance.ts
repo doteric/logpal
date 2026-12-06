@@ -4,6 +4,7 @@ import { createSamplingRates } from './sampling.js';
 import type { FormatOption, LogDataFor } from '../formats/utils/index.js';
 import type {
   ActionData,
+  IssueData,
   LogPalEventOptions,
   LogPalOptions,
   ProvidedInitExternalCallData,
@@ -17,6 +18,7 @@ export class LogPal<Format extends FormatOption> {
   private readonly eventType: string;
   private readonly format: Format;
   private readonly validateOutput: boolean;
+  private readonly lambdaTimeoutBufferMs: number;
 
   public constructor(options: LogPalOptions<Format>) {
     if (typeof options.validateOutput !== 'boolean') {
@@ -26,6 +28,15 @@ export class LogPal<Format extends FormatOption> {
     }
     this.format = options.format;
     this.validateOutput = options.validateOutput;
+    this.lambdaTimeoutBufferMs = options.lambdaTimeoutBufferMs ?? 100;
+    if (
+      !Number.isFinite(this.lambdaTimeoutBufferMs) ||
+      this.lambdaTimeoutBufferMs <= 0
+    ) {
+      throw new TypeError(
+        'lambdaTimeoutBufferMs must be a positive finite number',
+      );
+    }
     this.sampling = createSamplingRates(options.sampling);
     this.output = options.logger ?? console;
     this.eventType = options.eventType;
@@ -43,6 +54,7 @@ export class LogPal<Format extends FormatOption> {
       this.sampling,
       this.output,
       this.validateOutput,
+      this.lambdaTimeoutBufferMs,
     );
     return this.storage.run(event, () => event.handle(handler));
   }
@@ -55,12 +67,8 @@ export class LogPal<Format extends FormatOption> {
     this.getActiveEvent().addData(data);
   }
 
-  public addError(data: Record<string, unknown>) {
-    this.getActiveEvent().addError(data);
-  }
-
-  public addWarning(data: Record<string, unknown>) {
-    this.getActiveEvent().addWarning(data);
+  public addIssue(data: IssueData) {
+    this.getActiveEvent().addIssue(data);
   }
 
   /**

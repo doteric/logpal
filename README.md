@@ -7,7 +7,7 @@
 
 # LogPal
 
-LogPal creates one long-lived logging instance and one event logger per invocation. Each event collects data, warnings, errors, external calls, and completed actions and writes one structured JSON log. Sampling can reduce successful-request noise while errors and warnings use their own rates.
+LogPal creates one long-lived logging instance and one event logger per invocation. Each event collects data, issues, external calls, and completed actions and writes one structured JSON log. Issues have a `type` of `fatal`, `error`, or `warning`. Fatal and error issues always bypass sampling; warnings use the `warn` rate.
 
 Inspired by https://loggingsucks.com/
 
@@ -22,7 +22,7 @@ Predefined format names include their schema's major version. Breaking schema ch
 The example is split into [examples/lambda/handler.ts](examples/lambda/handler.ts), [examples/lambda/logpal.ts](examples/lambda/logpal.ts), and [examples/lambda/operations.ts](examples/lambda/operations.ts). The `LogPal` instance is created once. Each handler invocation calls `logpal.event()` with its per-event options and callback.
 
 ```ts
-import LogPal from 'log-pal';
+import LogPal, { type LambdaContext } from 'log-pal';
 
 const logpal = new LogPal({
   validateOutput: true,
@@ -31,10 +31,10 @@ const logpal = new LogPal({
   sampling: { error: 1, warn: 1, info: 0.1 },
 });
 
-export const handler = async (event: unknown) => {
+export const handler = async (event: unknown, context: LambdaContext) => {
   return logpal.event(
     {
-      requestId: 'request-id-from-lambda',
+      lambdaContext: context,
       shouldBypassSampling: () => true,
     },
     async () => {
@@ -46,7 +46,9 @@ export const handler = async (event: unknown) => {
 };
 ```
 
-`event()` uses Node's `AsyncLocalStorage`, so helper functions can call `logpal.addData()` without passing the event through every function call. It finalizes the log when the callback completes. If the callback throws or rejects, it records an `unhandled-error`, finalizes the log, and re-throws the original error.
+`event()` uses Node's `AsyncLocalStorage`, so helper functions can call `logpal.addData()` without passing the event through every function call. It finalizes the log when the callback completes. If the callback throws or rejects, it records a fatal issue with code `unhandled-error`, finalizes the log, and re-throws the original error. Synchronous callbacks preserve synchronous return values and thrown errors.
+
+For AWS Lambda, pass `lambdaContext: context` to `event()` to log collected data with a fatal `lambda-timeout` issue 100 ms before timeout. Adjust this buffer with `lambdaTimeoutBufferMs` on the instance. Deadline logging is best effort if the event loop is blocked.
 
 ## HTTP Request
 
@@ -95,13 +97,15 @@ await logpal.event({}, async () => {
 
 Both formats emit JSON. You must explicitly set `validateOutput` to `true` or `false` when creating a `LogPal` instance; there is no default. This is required in TypeScript and checked at runtime for JavaScript callers.
 
-With `validateOutput: true`, LogPal validates collected data once during finalization. Missing or invalid format fields produce `_logpal.errors` with field paths and issue codes; the event is still emitted. Successful parsing applies schema defaults and transformations. Valid logs omit `_logpal`.
+With `validateOutput: true`, LogPal validates collected data once during finalization. Missing or invalid format fields produce `_logpal.issues` with `type: 'error'`, field paths, and issue codes; the event is still emitted. Successful parsing applies schema defaults and transformations. Valid logs omit `_logpal`.
 
 With `validateOutput: false`, LogPal skips schema parsing and validation diagnostics, emitting the collected data without applying schema defaults or transformations. This reduces runtime work, but incomplete context is no longer detected. TypeScript input types, action tracking, error recording, sampling, and automatic finalization still work.
 
-When changing log fields, schemas, handlers, or helpers in ways that could omit necessary data, consider temporarily re-enabling `validateOutput: true`. Keep it enabled for a period that covers representative traffic and affected success and failure paths, inspect emitted logs for `_logpal.errors`, and fix missing or invalid data before considering disabling validation again. Validation checks only requirements expressed in the schema; require any essential application fields in a custom schema. Sampling still applies, so ensure the events being checked are emitted.
+When changing log fields, schemas, handlers, or helpers in ways that could omit necessary data, consider temporarily re-enabling `validateOutput: true`. Keep it enabled for a period that covers representative traffic and affected success and failure paths, inspect emitted logs for `_logpal.issues`, and fix missing or invalid data before considering disabling validation again. Validation checks only requirements expressed in the schema; require any essential application fields in a custom schema. Sampling still applies, so ensure the events being checked are emitted.
 
-The initial API is intentionally small: `event`, `addData`, `addError`, `addWarning`, `addAction`, and `initExternalCall`. `initExternalCall` records a call immediately and returns a call handle. Finish it after the response arrives; calls that never finish remain marked as started in the finalized event log.
+The initial API is intentionally small: `event`, `addData`, `addIssue`, `addAction`, and `initExternalCall`. Record issues with `addIssue({ type: 'warning', issue: 'Slow response' })`. Each entry in the ordered `issues` array has only `type` and `issue`; `issue` accepts any data, including strings, objects, and arrays. Fatal and error issues use the error logger and bypass sampling; warnings use the `warn` rate.
+
+`initExternalCall` records a call immediately and returns a call handle. Finish it after the response arrives; calls that never finish remain marked as started in the finalized event log.
 
 ```ts
 const logpalExternalCall = logpal.initExternalCall({
